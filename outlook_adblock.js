@@ -2,10 +2,12 @@
 // @name         remove ads from outlook
 // @version      2.0.0
 // @author       afreakk
-// @match        https://outlook.live.com/mail/*
+// @match        https://outlook.live.com/*
 // ==/UserScript==
 
 // CSS, not DOM removal: the message list is a React (react-virtuoso) list.
+// Matches all of outlook.live.com: opening Calendar and then Mail switches
+// in-app without a page load, so a /mail/* match would miss it.
 // Checked 2026-12-15: the "Ad" row sits in the list's header slot (first child
 // of the viewport, above data-testid="virtuoso-item-list"), not among the mail
 // rows. It has no ad-specific attribute (only hashed classes); its one stable

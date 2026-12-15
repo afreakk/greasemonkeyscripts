@@ -1,24 +1,25 @@
 // ==UserScript==
-// @name         YouTube Shorts Blocker
-// @namespace    http://tampermonkey.net/
-// @version      0.1.2
-// @description  Blocks the YouTube shorts from appearing.
-// @author       Aiden Charles
-// @license      MIT
-// @match        https://www.youtube.com/*
-// @grant        none
+// @name        youtube_shorts_block
+// @description Hide YouTube Shorts shelves, Shorts tiles and the Shorts sidebar entry
+// @match       https://www.youtube.com/*
+// @noframes
 // ==/UserScript==
-
-(function () {
-    setInterval(function () {
-        document
-            .querySelectorAll('ytd-reel-shelf-renderer')
-            .forEach((x) => x.remove());
-        document
-            .querySelectorAll('ytd-rich-shelf-renderer')
-            .forEach((x) => x.remove());
-        document
-            .querySelectorAll("a[title='Shorts']")
-            .forEach((x) => x.remove());
-    }, 1000);
-})();
+//
+// CSS only: nothing is removed from the DOM (YouTube reuses its elements, so
+// removing them can break the page), and new feed items are hidden as they
+// render, with no polling. The feed is a flex-wrap, so hidden tiles reflow.
+// Shorts you open directly (/shorts/...) still play.
+// Selectors checked against the live home page 2026-12-15.
+const css = `
+ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts]),
+ytd-reel-shelf-renderer,
+grid-shelf-view-model:has(a[href^="/shorts/"]),
+ytd-rich-item-renderer:has(a[href^="/shorts/"]),
+ytd-video-renderer:has(a[href^="/shorts/"]),
+ytd-guide-entry-renderer:has(a[href^="/shorts"]),
+ytd-mini-guide-entry-renderer:has(a[href^="/shorts"])
+{ display: none !important; }
+`;
+const s = document.createElement('style');
+s.textContent = css;
+document.documentElement.appendChild(s);

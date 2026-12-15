@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Sponsorblock
-// @version      1.2.0
+// @version      1.3.0
 // @description  Skip sponsor segments automatically
 // @author       afreakk
 // @author          vongaisberg
@@ -26,60 +26,47 @@ const tryFetchSkipSegments = async (videoID) => {
     }
 };
 
-// Ask the player first: Pane reuses its embed iframe and switches videos
-// without changing its /embed/ID URL, so the URL can name an old video.
-// Fall back to /watch?v=ID or /embed/ID.
-const currentVideoID = () => {
-    const player = document.getElementById('movie_player');
-    const fromPlayer = player && typeof player.getVideoData === 'function' && player.getVideoData().video_id;
-    if (fromPlayer) return fromPlayer;
-    const url = new URL(document.location);
-    const embed = url.pathname.match(/^\/embed\/([\w-]{11})/);
-    return embed ? embed[1] : url.searchParams.get('v');
+const segmentsByID = new Map(); // videoID -> [[start, end], ...] or 'pending'
+const failedAt = new Map();
+let lookahead = null; // at most one early re-check pending
+
+// Returns the segments if known; otherwise starts one fetch and returns null.
+const segmentsFor = (videoID) => {
+    const known = segmentsByID.get(videoID);
+    if (known) return known === 'pending' ? null : known;
+    if (Date.now() - (failedAt.get(videoID) || 0) < retryAfterFailureMs) return null;
+    segmentsByID.set(videoID, 'pending');
+    tryFetchSkipSegments(videoID).then((segments) => {
+        if (segments) segmentsByID.set(videoID, segments);
+        else { segmentsByID.delete(videoID); failedAt.set(videoID, Date.now()); }
+    });
+    return null;
 };
 
-// Pane plays the video in an embed iframe and keeps re-syncing the hidden
-// #movie_player video to it, so seeking that one is useless. The copy of this
-// script running inside the embed frame does the skipping instead.
-// In Pane's fallback mode (pn_fallback) the native player is the real one.
-const paneActive = () => {
-    if (window.top !== window.self) return false;
-    const wrapper = document.getElementById('pn_playerWrapper');
-    return !!wrapper && wrapper.offsetWidth > 0 && !document.body.classList.contains('pn_fallback');
-};
-
-const skipSegments = async () => {
-    const videoID = currentVideoID();
-    if (!videoID || paneActive()) {
-        return;
-    }
-    const key = `segmentsToSkip-${videoID}`;
-    const failedKey = `segmentsFailedAt-${videoID}`;
-    if (!window[key]) {
-        if (Date.now() - (window[failedKey] || 0) < retryAfterFailureMs) return;
-        const segments = await tryFetchSkipSegments(videoID);
-        if (!segments) {
-            window[failedKey] = Date.now();
-            return;
-        }
-        window[key] = segments;
-    }
-    for (const v of document.querySelectorAll('video')) {
-        if (Number.isNaN(v.duration)) continue;
-        for (const [start, end] of window[key]) {
-            if (v.currentTime < end && v.currentTime >= start) {
-                console.log(`Sponsorblock: skipped video @${v.currentTime} from ${start} to ${end}`);
+// Pair each <video> with its own player (#movie_player on watch and embed
+// pages, #shorts-player, the home-page hover preview) and that player's
+// video ID. #movie_player stays alive with the last watch video after you
+// leave the watch page, so using its ID for every <video> skipped Shorts
+// with the old video's segments. Paused players and ads are left alone.
+const skipSegments = () => {
+    for (const player of document.querySelectorAll('.html5-video-player')) {
+        const v = player.querySelector('video');
+        if (!v || v.paused || player.classList.contains('ad-showing')) continue;
+        if (typeof player.getVideoData !== 'function') continue;
+        const videoID = player.getVideoData().video_id;
+        const segments = videoID && segmentsFor(videoID);
+        if (!segments) continue;
+        for (const [start, end] of segments) {
+            if (v.currentTime >= start && v.currentTime < end) {
+                console.log(`Sponsorblock: skipped ${videoID} @${v.currentTime} from ${start} to ${end}`);
                 v.currentTime = end;
-                return
+                return;
             }
             const timeToSponsor = (start - v.currentTime) / v.playbackRate;
-            if (v.currentTime < start && timeToSponsor < (delay / 1000)) {
-                console.log(`Sponsorblock: Almost at sponsor segment, sleep for ${timeToSponsor * 1000}ms`);
-                setTimeout(skipSegments, timeToSponsor * 1000);
+            if (timeToSponsor > 0 && timeToSponsor < delay / 1000 && !lookahead) {
+                lookahead = setTimeout(() => { lookahead = null; skipSegments(); }, timeToSponsor * 1000);
             }
         }
     }
 };
-if (!window.skipSegmentsIntervalID) {
-    window.skipSegmentsIntervalID = setInterval(skipSegments, delay);
-}
+setInterval(skipSegments, delay);

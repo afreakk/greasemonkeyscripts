@@ -20,6 +20,21 @@
 // saves mute state across page loads: leaving mid-ad would otherwise leave
 // the next page muted.
 const KEY = 'yt-adblock-muted';
+
+// Sponsored tiles in the feed, banner ads and the watch-page companion ad:
+// hide with CSS (the feed is a flex-wrap, so the other tiles reflow).
+const style = document.createElement('style');
+style.textContent = `
+ytd-rich-item-renderer:has(ytd-ad-slot-renderer),
+ytd-ad-slot-renderer,
+ytd-in-feed-ad-layout-renderer,
+ytd-banner-promo-renderer,
+ytd-statement-banner-renderer,
+#masthead-ad,
+#player-ads
+{ display: none !important; }`;
+document.documentElement.appendChild(style);
+
 setInterval(() => {
   const p = document.getElementById('movie_player');
   const v = p && p.querySelector('video');

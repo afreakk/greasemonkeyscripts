@@ -5,27 +5,37 @@
 // @noframes
 // ==/UserScript==
 //
-// Fails open: if YouTube renames things, you just see ads again; playback
-// itself is never touched. Tested 2026-12-14: every pre-roll and mid-roll
-// muted and skipped in ~0.3 s; a back-to-back pod gave a ~7 s black gap.
-// Two ad kinds:
-//  - client-side ads: #movie_player gets .ad-showing and the <video> holds
-//    the ad, so jump to its end.
-//  - SSAP (ad stitched into the stream): debug_info starts "SSAP, AD";
-//    seek to the end via the player API instead (this path is less tested).
-// dataset.adm remembers whether the user had muted (so we don't unmute them).
+// Fails open: if YouTube renames things, you just see ads again.
+// Tested 2026-12-14/15: pre-rolls and mid-rolls muted and skipped in ~1 s;
+// a back-to-back pod left ~7 s of blank player between ads.
+//
+// While #movie_player has .ad-showing, the <video> holds only the ad, so
+// jumping to its end skips it. Exception: SSAP ads are stitched into the
+// content stream, so that jump would skip the real video; for those we only
+// mute. (debug_info looks like "USDAI, SABR, ..."; the stream type is not
+// the first token, so match "SSAP" anywhere.)
+//
+// We only unmute what we muted: dataset.adm is 'us' if we muted, 'was' if the
+// user already had. KEY persists "we muted" in localStorage, because YouTube
+// saves mute state across page loads: leaving mid-ad would otherwise leave
+// the next page muted.
+const KEY = 'yt-adblock-muted';
 setInterval(() => {
   const p = document.getElementById('movie_player');
   const v = p && p.querySelector('video');
   if (!v || !p.isMuted) return;
-  let ssap = false;
-  try { ssap = /^SSAP, AD/.test(p.getStatsForNerds().debug_info); } catch (e) {}
-  if (p.classList.contains('ad-showing') || ssap) {
-    if (!v.dataset.adm) { v.dataset.adm = p.isMuted() ? 'was' : 'us'; p.mute(); }
-    if (ssap) { const d = p.getProgressState().duration; if (d > 0) p.seekTo(d); }
-    else if (isFinite(v.duration) && v.duration > 0) v.currentTime = v.duration;
-  } else if (v.dataset.adm) {
-    if (v.dataset.adm === 'us') p.unMute();
+  if (p.classList.contains('ad-showing')) {
+    if (!v.dataset.adm) {
+      v.dataset.adm = p.isMuted() ? 'was' : 'us';
+      if (v.dataset.adm === 'us') localStorage.setItem(KEY, '1');
+      p.mute();
+    }
+    let ssap = false;
+    try { ssap = /\bSSAP\b/.test(p.getStatsForNerds().debug_info); } catch (e) {}
+    if (!ssap && isFinite(v.duration) && v.duration > 0) v.currentTime = v.duration;
+  } else if (v.dataset.adm || localStorage.getItem(KEY)) {
+    if (v.dataset.adm !== 'was') p.unMute();
     delete v.dataset.adm;
+    localStorage.removeItem(KEY);
   }
-}, 300);
+}, 100);

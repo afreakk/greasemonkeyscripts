@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Sponsorblock
-// @version      1.4.0
+// @version      1.5.0
 // @description  Skip sponsor, self-promotion, intro and outro segments automatically
 // @author       afreakk
 // @author          vongaisberg
@@ -44,6 +44,25 @@ const segmentsFor = (videoID) => {
     return null;
 };
 
+// A segment you seek into yourself (say, to see an outro's end cards) is
+// left alone; segments you play into are skipped. Landing within 1 s of a
+// segment's start doesn't count, so restarting a video still skips its intro.
+const ignored = new Set(); // "videoID@start"
+const ourSeek = new WeakSet();
+const watchSeeks = (v, player) => {
+    if (v.dataset.sbWatch) return;
+    v.dataset.sbWatch = '1';
+    v.addEventListener('seeking', () => {
+        if (ourSeek.delete(v)) return;
+        const videoID = player.getVideoData().video_id;
+        const segments = segmentsByID.get(videoID);
+        if (!Array.isArray(segments)) return;
+        for (const [start, end] of segments) {
+            if (v.currentTime > start + 1 && v.currentTime < end) ignored.add(`${videoID}@${start}`);
+        }
+    });
+};
+
 // Pair each <video> with its own player (#movie_player on watch and embed
 // pages, #shorts-player, the home-page hover preview) and that player's
 // video ID. #movie_player stays alive with the last watch video after you
@@ -52,17 +71,30 @@ const segmentsFor = (videoID) => {
 const skipSegments = () => {
     for (const player of document.querySelectorAll('.html5-video-player')) {
         const v = player.querySelector('video');
-        if (!v || v.paused || player.classList.contains('ad-showing')) continue;
+        if (!v || v.paused || v.seeking || player.classList.contains('ad-showing')) continue;
         if (typeof player.getVideoData !== 'function') continue;
+        watchSeeks(v, player);
         const videoID = player.getVideoData().video_id;
         const segments = videoID && segmentsFor(videoID);
         if (!segments) continue;
-        for (const [start, end, category] of segments) {
-            if (v.currentTime >= start && v.currentTime < end) {
-                console.log(`Sponsorblock: skipped ${category} in ${videoID} @${v.currentTime} from ${start} to ${end}`);
-                v.currentTime = end;
-                return;
+        // Follow back-to-back or overlapping segments in one jump.
+        let t = v.currentTime;
+        for (let moved = true; moved;) {
+            moved = false;
+            for (const [start, end, category] of segments) {
+                if (t >= start && t < end && !ignored.has(`${videoID}@${start}`)) {
+                    console.log(`Sponsorblock: skipped ${category} in ${videoID} @${t} from ${start} to ${end}`);
+                    t = end;
+                    moved = true;
+                }
             }
+        }
+        if (t !== v.currentTime) {
+            ourSeek.add(v);
+            v.currentTime = t;
+            return;
+        }
+        for (const [start] of segments) {
             const timeToSponsor = (start - v.currentTime) / v.playbackRate;
             if (timeToSponsor > 0 && timeToSponsor < delay / 1000 && !lookahead) {
                 lookahead = setTimeout(() => { lookahead = null; skipSegments(); }, timeToSponsor * 1000);

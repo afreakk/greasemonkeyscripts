@@ -7,7 +7,8 @@
 //
 // Fails open: if YouTube renames things, you just see ads again.
 // Tested 2026-12-14/15: pre-rolls and mid-rolls muted and skipped in ~1 s;
-// a back-to-back pod left ~7 s of blank player between ads.
+// a back-to-back pod left ~7 s of blank player between ads (the end card,
+// see skipEndCap; added 2026-12-19, not yet seen working on a live card).
 //
 // While #movie_player has .ad-showing, the <video> holds only the ad, so
 // jumping to its end skips it. Exception: SSAP ads are stitched into the
@@ -35,10 +36,49 @@ ytd-statement-banner-renderer,
 { display: none !important; }`;
 document.documentElement.appendChild(style);
 
+// After an ad in a pod, YouTube may show a timed end card (advertiser logo,
+// "Skip"): a LAYOUT_TYPE_ENDCAP layout, not video, so seeking can't end
+// it. A script click on its skip button doesn't work: the player checks
+// event.isTrusted and reports "onAbnormalityDetected" instead. So do what the
+// button does after that check: onAdUxClicked('skip-button', <card layoutId>).
+//
+// That call skips whichever ad step is playing, so send it exactly once per
+// card, only for the visible card (matched by headline) and only when the
+// card has its own skip button. Wait 1-2 s like a person would. The layoutId
+// comes from the player response: pre-roll cards are there; a mid-roll card
+// whose ad break was fetched later may not be, and is then left alone.
+const capDone = new Set();
+let capSeen = null;
+function skipEndCap(p) {
+  const cap = [...p.querySelectorAll('.ytp-video-interstitial-buttoned-centered-layout')]
+    .find(e => e.offsetWidth && [...e.querySelectorAll('.ytp-skip-ad-button')].some(b => b.offsetWidth));
+  if (!cap || !p.onAdUxClicked) { capSeen = null; return; }
+  if (!capSeen) capSeen = Date.now() + 1000 + Math.random() * 1000;
+  if (Date.now() < capSeen) return;
+  capSeen = Infinity; // one attempt per card
+  const caps = new Map();
+  const walk = o => {
+    if (!o || typeof o !== 'object') return;
+    const m = o.adLayoutMetadata;
+    if (m?.layoutType === 'LAYOUT_TYPE_ENDCAP')
+      caps.set(m.layoutId, o.renderingContent?.videoInterstitialButtonedCenteredLayoutRenderer?.headline?.content);
+    for (const k in o) walk(o[k]);
+  };
+  try { walk(p.getPlayerResponse()); } catch (e) { return; }
+  const h = cap.querySelector('[class*="__headline"]')?.textContent.trim();
+  let ids = [...caps].filter(([, t]) => t && t.trim() === h).map(([id]) => id);
+  if (ids.length !== 1) ids = caps.size === 1 ? [...caps.keys()] : [];
+  const id = ids[0];
+  if (!id || capDone.has(id)) return;
+  capDone.add(id);
+  p.onAdUxClicked('skip-button', id);
+}
+
 setInterval(() => {
   const p = document.getElementById('movie_player');
   const v = p && p.querySelector('video');
   if (!v || !p.isMuted) return;
+  skipEndCap(p);
   if (p.classList.contains('ad-showing')) {
     if (!v.dataset.adm) {
       v.dataset.adm = p.isMuted() ? 'was' : 'us';
